@@ -1,0 +1,581 @@
+/* =========================================
+   SYNAPSE AI - RICH RESPONSE COMPONENTS
+========================================= */
+
+.ai-response {
+    width: 100%;
+    min-width: 0;
+    color: #dce7f5;
+    font-size: 14px;
+    line-height: 1.85;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
+.ai-response > :first-child {
+    margin-top: 0;
+}
+
+.ai-response > :last-child {
+    margin-bottom: 0;
+}
+
+/* =========================================
+   HEADINGS
+========================================= */
+
+.ai-response h1,
+.ai-response h2,
+.ai-response h3,
+.ai-response h4 {
+    color: #edf5ff;
+    font-family: "Space Grotesk", sans-serif;
+    font-weight: 700;
+    line-height: 1.4;
+    margin: 24px 0 12px;
+}
+
+.ai-response h1 {
+    font-size: 27px;
+}
+
+.ai-response h2 {
+    font-size: 22px;
+    padding-bottom: 9px;
+    border-bottom: 1px solid #293b51;
+}
+
+.ai-response h3 {
+    font-size: 18px;
+    color: #a5f3fc;
+}
+
+.ai-response h4 {
+    font-size: 15px;
+}
+
+/* =========================================
+   TEXT AND LINKS
+========================================= */
+
+.ai-response p {
+    margin: 12px 0;
+    color: #cbd5e1;
+    line-height: 1.85;
+    white-space: normal;
+}
+
+.ai-response strong {
+    color: #f1f5f9;
+    font-weight: 700;
+}
+
+.ai-response em {
+    color: #b8cde3;
+}
+
+.ai-response a {
+    color: #22d3ee;
+    text-decoration: none;
+}
+
+.ai-response a:hover {
+    text-decoration: underline;
+}
+
+.ai-response hr {
+    border: 0;
+    height: 1px;
+    background: #293b51;
+    margin: 25px 0;
+}
+
+/* =========================================
+   LISTS
+========================================= */
+
+.ai-response ul,
+.ai-response ol {
+    margin: 12px 0;
+    padding-left: 25px;
+}
+
+.ai-response ul {
+    list-style-type: disc;
+}
+
+.ai-response ol {
+    list-style-type: decimal;
+}
+
+.ai-response li {
+    display: list-item;
+    padding-left: 3px;
+    margin: 7px 0;
+    color: #cbd5e1;
+}
+
+.ai-response li::marker {
+    color: #2dd4bf;
+}
+
+.ai-response li > p {
+    margin: 4px 0;
+}
+
+/* =========================================
+   BLOCKQUOTES
+========================================= */
+
+.ai-response blockquote {
+    margin: 20px 0;
+    padding: 14px 18px;
+    border-left: 3px solid #22d3ee;
+    border-radius: 0 10px 10px 0;
+    background: rgba(34, 211, 238, 0.06);
+}
+
+.ai-response blockquote p {
+    margin: 0;
+}
+
+/* =========================================
+   INLINE CODE
+========================================= */
+
+.ai-inline-code {
+    padding: 3px 7px;
+    border: 1px solid #30445c;
+    border-radius: 5px;
+    background: #0c1524;
+    color: #67e8f9;
+    font-family: Consolas, monospace;
+    font-size: 0.9em;
+}
+
+/* =========================================
+   CODE BLOCKS
+========================================= */
+
+.ai-code-block {
+    width: 100%;
+    min-width: 0;
+    margin: 20px 0;
+    border: 1px solid #2b3d54;
+    border-radius: 13px;
+    background: #0b1320;
+    overflow: hidden;
+}
+
+.ai-code-block pre {
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+.ai-code-block code {
+    font-family: Consolas, monospace;
+}
+
+/* =========================================
+   SHARED VISUAL HEADER
+========================================= */
+
+.ai-visual-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px 16px;
+    border-bottom: 1px solid #293b51;
+    background: #152237;
+}
+
+.ai-visual-header > span {
+    font-size: 12px;
+    font-weight: 600;
+    color: #a5f3fc;
+}
+
+.ai-visual-header > small {
+    font-size: 10px;
+    color: #91a5bf;
+}
+
+.ai-visual-header button,
+.ai-image-modal-content > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 29px;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: 500;
+    color: #cbd5e1;
+    background: #1c2c40;
+    border: 1px solid #34485f;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: 0.2s ease;
+}
+
+.ai-visual-header button:hover,
+.ai-image-modal-content > button:hover {
+    color: #67e8f9;
+    border-color: #22d3ee;
+    background: #173344;
+}
+
+.ai-visual-actions {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+
+/* =========================================
+   TABLES
+========================================= */
+
+.ai-table-wrapper {
+    width: 100%;
+    overflow-x: auto;
+    margin: 20px 0;
+    border: 1px solid #293b51;
+    border-radius: 12px;
+}
+
+.ai-response table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 13px;
+}
+
+.ai-response th {
+    padding: 13px 16px;
+    background: #173344;
+    color: #a5f3fc;
+    font-weight: 600;
+    border-bottom: 1px solid #31556a;
+}
+
+.ai-response td {
+    padding: 13px 16px;
+    border-bottom: 1px solid #293b51;
+    color: #cbd5e1;
+    vertical-align: top;
+}
+
+.ai-response tr:nth-child(even) td {
+    background: rgba(255, 255, 255, 0.025);
+}
+
+.ai-response tr:last-child td {
+    border-bottom: none;
+}
+
+/* =========================================
+   MERMAID DIAGRAMS
+========================================= */
+
+.ai-diagram {
+    width: 100%;
+    min-width: 0;
+    margin: 22px 0;
+    border: 1px solid #2c455c;
+    border-radius: 15px;
+    background: #0c1524;
+    overflow: hidden;
+}
+
+.ai-diagram-body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 150px;
+    padding: 25px;
+    overflow-x: auto;
+}
+
+.ai-diagram-body svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-width: 700px !important;
+    max-height: 650px;
+}
+
+.ai-diagram-expanded .ai-diagram-body {
+    padding: 30px;
+}
+
+.ai-diagram-expanded .ai-diagram-body svg {
+    max-width: none !important;
+    max-height: none;
+}
+
+.ai-diagram-error {
+    padding: 18px;
+    color: #fda4af;
+}
+
+.ai-diagram-error pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    color: #cbd5e1;
+}
+
+/* =========================================
+   IMAGE GALLERY
+========================================= */
+
+.ai-image-gallery {
+    width: 100%;
+    min-width: 0;
+    margin: 22px 0;
+    border: 1px solid #293b51;
+    border-radius: 15px;
+    overflow: hidden;
+    background: #0c1524;
+}
+
+.ai-image-grid {
+    display: grid;
+    grid-template-columns:
+        repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+    gap: 14px;
+    padding: 16px;
+}
+
+.ai-image-grid figure {
+    min-width: 0;
+    margin: 0;
+    border: 1px solid #293b51;
+    border-radius: 11px;
+    background: #142236;
+    overflow: hidden;
+}
+
+.ai-image-button {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: #0b1320;
+    overflow: hidden;
+    cursor: zoom-in;
+}
+
+.ai-image-button img {
+    display: block;
+    width: 100%;
+    height: 180px;
+    object-fit: contain;
+    transition: transform 0.25s ease;
+}
+
+.ai-image-button:hover img {
+    transform: scale(1.04);
+}
+
+.ai-image-grid figcaption {
+    padding: 12px;
+}
+
+.ai-image-grid figcaption a {
+    display: block;
+    font-size: 11px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.ai-image-grid figcaption small {
+    display: block;
+    margin-top: 5px;
+    font-size: 10px;
+    color: #91a5bf;
+    overflow-wrap: anywhere;
+}
+
+.ai-image-notice {
+    padding: 10px 14px;
+    margin: 10px 0;
+    border: 1px solid #293b51;
+    border-radius: 8px;
+    color: #91a5bf;
+    font-size: 12px;
+}
+
+/* =========================================
+   IMAGE PREVIEW MODAL
+========================================= */
+
+.ai-image-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 25px;
+    background: rgba(0, 0, 0, 0.85);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+}
+
+.ai-image-modal-content {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    width: fit-content;
+    max-width: 90vw;
+    max-height: 90vh;
+    padding: 20px;
+    overflow: auto;
+    background: #101b2c;
+    border: 1px solid #30445c;
+    border-radius: 18px;
+}
+
+.ai-image-modal-content > button {
+    align-self: flex-end;
+}
+
+.ai-image-modal-content img {
+    display: block;
+    max-width: 100%;
+    max-height: 65vh;
+    object-fit: contain;
+}
+
+.ai-image-modal-content h3 {
+    margin: 0;
+    text-align: center;
+}
+
+.ai-image-modal-content small {
+    color: #91a5bf;
+    text-align: center;
+}
+
+/* =========================================
+   MATHEMATICAL EQUATIONS
+========================================= */
+
+.ai-response .katex-display {
+    padding: 15px;
+    margin: 18px 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    background: #0c1524;
+    border: 1px solid #293b51;
+    border-radius: 10px;
+}
+
+.ai-response .katex {
+    font-size: 1.08em;
+}
+
+/* =========================================
+   LOADING ANIMATION
+========================================= */
+
+.ai-visual-loading {
+    padding: 20px;
+    margin: 15px 0;
+    text-align: center;
+    color: #67e8f9;
+    font-size: 12px;
+    background: rgba(34, 211, 238, 0.04);
+    border: 1px solid rgba(34, 211, 238, 0.15);
+    border-radius: 10px;
+    animation: ai-visual-pulse 1.6s infinite;
+}
+
+@keyframes ai-visual-pulse {
+
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    50% {
+        opacity: 0.55;
+    }
+}
+
+/* =========================================
+   CHAT INTEGRATION
+========================================= */
+
+.chat-message:has(.ai-response),
+.message-content:has(.ai-response) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.ai-response img {
+    max-width: 100%;
+}
+
+/* =========================================
+   MOBILE RESPONSIVENESS
+========================================= */
+
+@media (max-width: 700px) {
+
+    .ai-response {
+        font-size: 13px;
+    }
+
+    .ai-response h1 {
+        font-size: 23px;
+    }
+
+    .ai-response h2 {
+        font-size: 19px;
+    }
+
+    .ai-response h3 {
+        font-size: 16px;
+    }
+
+    .ai-diagram-body {
+        padding: 12px;
+    }
+
+    .ai-image-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .ai-response td,
+    .ai-response th {
+        padding: 10px;
+    }
+
+    .ai-image-modal {
+        padding: 12px;
+    }
+
+    .ai-image-modal-content {
+        padding: 14px;
+    }
+
+    .ai-visual-header {
+        padding: 10px 12px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+    .ai-visual-loading {
+        animation: none;
+    }
+
+    .ai-image-button img {
+        transition: none;
+    }
+}
