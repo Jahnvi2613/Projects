@@ -1,4 +1,4 @@
-import json
+﻿import json
 import re
 import math
 import uuid
@@ -580,7 +580,12 @@ class VideoURL(BaseModel):
         max_length=250
     )
 
+class RetryVideo(BaseModel):
 
+    captions: str = Field(
+        default="",
+        max_length=2000000
+    )
 class Query(BaseModel):
 
     question: str = Field(
@@ -1389,10 +1394,7 @@ def router(auth, db, root):
                 )
             )
 
-        # =============================================
-        # GENERAL PROCESSING FAILURE
-        # =============================================
-
+        
         except Exception as error:
 
             logger.exception(
@@ -1400,28 +1402,58 @@ def router(auth, db, root):
             )
 
             message = str(error)
-
             lower_message = message.lower()
 
-            if "transcript" in lower_message:
+            if any(
+                keyword in lower_message
+                for keyword in (
+                    "ipblocked",
+                    "requestblocked",
+                    "ip blocked",
+                    "ip address",
+                    "cloud provider",
+                    "blocking requests",
+                    "request blocked"
+                )
+            ) or type(error).__name__ in (
+                "RequestBlocked",
+                "IpBlocked"
+            ):
 
                 friendly_message = (
-                    "Unable to retrieve or process the transcript. "
-                    "Check whether the video has accessible captions."
+                    "YouTube is blocking automatic transcript "
+                    "retrieval from the cloud server. "
+                    "Please provide the video transcript "
+                    "manually and retry analysis."
+                )
+
+            elif any(
+                keyword in lower_message
+                for keyword in (
+                    "transcript",
+                    "captions",
+                    "subtitles"
+                )
+            ):
+
+                friendly_message = (
+                    "Automatic transcript retrieval failed. "
+                    "Provide the video transcript manually "
+                    "and retry analysis."
                 )
 
             elif "authentication" in lower_message:
 
                 friendly_message = (
                     "Groq authentication failed. "
-                    "Check GROQ_API_KEY in backend/.env."
+                    "Check GROQ_API_KEY."
                 )
 
             elif "model not available" in lower_message:
 
                 friendly_message = (
                     "The configured Groq model is unavailable. "
-                    "Check GROQ_MODEL in backend/.env."
+                    "Check GROQ_MODEL."
                 )
 
             else:
@@ -1481,6 +1513,12 @@ def router(auth, db, root):
             )
 
             chunks = normalize_chunks(chunks)
+            if data.captions.strip() and not chunks:
+
+                raise ValueError(
+                    "The supplied transcript contains "
+                    "no usable captions."
+                )
 
         except (ValueError, TypeError) as error:
 
@@ -1576,7 +1614,7 @@ def router(auth, db, root):
             )
         }
 
-    # =====================================================
+       # =====================================================
     # RETRY FAILED VIDEO
     # =====================================================
 
@@ -1584,6 +1622,7 @@ def router(auth, db, root):
     def retry_video(
         id: str,
         tasks: BackgroundTasks,
+        data: RetryVideo | None = None,
         a=Depends(auth)
     ):
 
@@ -1616,11 +1655,46 @@ def router(auth, db, root):
 
             url = validate_video_url(url)
 
-            chunks = normalize_chunks(
-                json.loads(
-                    video.get("content") or "[]"
-                )
+            supplied_captions = (
+                data.captions.strip()
+                if data is not None
+                else ""
             )
+
+            # =============================================
+            # MANUAL TRANSCRIPT FALLBACK
+            # =============================================
+
+            if supplied_captions:
+
+                chunks = normalize_chunks(
+                    parse_captions(supplied_captions)
+                )
+
+                if not chunks:
+
+                    raise ValueError(
+                        "The supplied transcript contains "
+                        "no usable captions."
+                    )
+
+                logger.info(
+                    "Using manually supplied transcript "
+                    "for video %s.",
+                    id
+                )
+
+            # =============================================
+            # REUSE PREVIOUSLY SAVED TRANSCRIPT
+            # =============================================
+
+            else:
+
+                chunks = normalize_chunks(
+                    json.loads(
+                        video.get("content") or "[]"
+                    )
+                )
 
         except (ValueError, TypeError) as error:
 
@@ -1656,8 +1730,15 @@ def router(auth, db, root):
 
                 raise HTTPException(
                     409,
-                    "This video already has an active or ready import."
+                    "This video already has an active "
+                    "or ready import."
                 )
+
+            message = (
+                "Transcript received. Preparing AI analysis..."
+                if chunks
+                else "Retrying automatic transcript retrieval..."
+            )
 
             result = c.execute(
                 """
@@ -1665,12 +1746,18 @@ def router(auth, db, root):
                 SET
                     status='QUEUED',
                     progress=0,
-                    message='Retrying video analysis...'
+                    message=?,
+                    content=?
                 WHERE id=?
                 AND owner=?
                 AND status='FAILED'
                 """,
                 (
+                    message,
+                    json.dumps(
+                        chunks,
+                        ensure_ascii=False
+                    ),
                     id,
                     owner
                 )
@@ -1694,9 +1781,8 @@ def router(auth, db, root):
         return {
             "id": id,
             "status": "QUEUED",
-            "message": "Video analysis restarted"
+            "message": message
         }
-
     # =====================================================
     # VIDEO LIBRARY
     # =====================================================
@@ -1885,10 +1971,9 @@ def router(auth, db, root):
         evidence,
         tutor_mode
     ):
-
         import httpx
 
-        api_key, model = get_groq_config()
+        api_key, primary_model = get_groq_config()
 
         allowed_modes = {
             "beginner",
@@ -1899,153 +1984,248 @@ def router(auth, db, root):
         }
 
         if tutor_mode not in allowed_modes:
-
             tutor_mode = "beginner"
 
-        payload = {
-            "model": model,
+        # =============================================
+        # MODEL FALLBACK CONFIGURATION
+        # =============================================
 
-            "messages": [
-    {
-    "role": "system",
-    "content": (
-        TUTOR_SYSTEM_PROMPT
-        + "\n\nSelected tutor difficulty: "
-        + str(tutor_mode)
-    )
-},
-                {
-                    "role": "user",
-                    "content": (
-                        question
-                        + "\n\nVideo evidence:\n"
-                        + evidence
-                    )
-                }
-            ],
+        models = list(dict.fromkeys([
+            primary_model,
+            "openai/gpt-oss-20b",
+            "qwen/qwen3.8-27b",
+            "openai/gpt-oss-120b"
+        ]))
 
-            "temperature": 0.2,
+        total_timeout = 30.0
+        request_timeout = 9.0
 
-            "max_completion_tokens": 2000
-        }
+        started = time.monotonic()
 
-        if model.startswith(
-            "openai/gpt-oss-"
-        ):
+        rate_limited = False
+        last_error = None
 
-            payload["reasoning_effort"] = "low"
+        # =============================================
+        # OPTIMIZED TUTOR CONTEXT
+        # =============================================
+
+        evidence = str(evidence or "")[:6000]
+
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    TUTOR_SYSTEM_PROMPT
+                    + "\n\nSelected tutor difficulty: "
+                    + str(tutor_mode)
+                    + "\nProvide a concise but complete answer."
+                    + "\nAvoid unnecessary reasoning and repetition."
+                )
+            },
+            {
+                "role": "user",
+                "content": (
+                    question
+                    + "\n\nVideo evidence:\n"
+                    + evidence
+                )
+            }
+        ]
 
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json"
         }
 
-        timeout = httpx.Timeout(
-            60,
-            connect=15
-        )
+        # =============================================
+        # FAST MULTI-MODEL REQUEST
+        # =============================================
 
         async with httpx.AsyncClient(
             headers=headers,
-            timeout=timeout
+            timeout=httpx.Timeout(
+                request_timeout,
+                connect=4.0
+            )
         ) as client:
 
-            for attempt in range(3):
+            for model in models:
+
+                remaining = (
+                    total_timeout
+                    - (time.monotonic() - started)
+                )
+
+                if remaining <= 0:
+                    break
+
+                payload = {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": 0.2,
+                    "max_completion_tokens": 1500
+                }
+
+                if model.startswith("openai/gpt-oss-"):
+                    payload["reasoning_effort"] = "low"
+
+                logger.info(
+                    "AI Tutor | Trying model: %s",
+                    model
+                )
 
                 try:
 
-                    await wait_for_request_slot()
-
-                    response = await client.post(
-                        GROQ_ENDPOINT,
-                        json=payload
+                    response = await asyncio.wait_for(
+                        client.post(
+                            GROQ_ENDPOINT,
+                            json=payload
+                        ),
+                        timeout=min(
+                            request_timeout,
+                            remaining
+                        )
                     )
+
+                    # =================================
+                    # SUCCESSFUL RESPONSE
+                    # =================================
 
                     if response.status_code == 200:
 
                         result = response.json()
 
-                        choice = result[
-                            "choices"
-                        ][0]
+                        choices = result.get(
+                            "choices", []
+                        )
+
+                        if not choices:
+                            last_error = (
+                                "Empty model response"
+                            )
+                            continue
+
+                        choice = choices[0]
+
+                        answer = (
+                            choice.get("message", {})
+                            .get("content") or ""
+                        ).strip()
+
+                        if not answer:
+                            last_error = (
+                                "Empty tutor answer"
+                            )
+                            continue
 
                         if choice.get(
                             "finish_reason"
                         ) == "length":
 
-                            raise RuntimeError(
-                                "Tutor response was truncated."
+                            last_error = (
+                                "Tutor response truncated"
                             )
+                            continue
 
-                        answer = choice[
-                            "message"
-                        ]["content"]
+                        elapsed = (
+                            time.monotonic() - started
+                        )
 
-                        if not answer:
-
-                            raise RuntimeError(
-                                "Groq returned an empty tutor response."
-                            )
+                        logger.info(
+                            "AI Tutor | Model: %s | "
+                            "Completed in %.2fs",
+                            model,
+                            elapsed
+                        )
 
                         return answer
 
+                    # =================================
+                    # RATE LIMIT: SWITCH MODEL
+                    # =================================
+
                     if response.status_code == 429:
 
-                        from ai_engine import (
-                            extract_error,
-                            get_retry_delay
-                        )
+                        rate_limited = True
 
-                        delay = get_retry_delay(
-                            response,
-                            extract_error(response),
-                            attempt
-                        )
-
-                        if delay > 30:
-
-                            raise GroqRateLimitError(
-                                "Tutor is waiting for Groq capacity."
-                            )
-
-                        apply_rate_limit(delay)
-
-                        if attempt == 2:
-
-                            raise GroqRateLimitError(
-                                "Tutor API capacity exhausted."
-                            )
-
-                        continue
-
-                    if response.status_code >= 500:
-
-                        if attempt == 2:
-
-                            response.raise_for_status()
-
-                        await asyncio.sleep(
-                            2 ** (attempt + 1)
+                        logger.warning(
+                            "AI Tutor | Model %s "
+                            "rate limited. Switching.",
+                            model
                         )
 
                         continue
 
-                    response.raise_for_status()
+                    # =================================
+                    # AUTHENTICATION FAILURE
+                    # =================================
 
-                except httpx.RequestError:
+                    if response.status_code == 401:
 
-                    if attempt == 2:
+                        raise RuntimeError(
+                            "Invalid Groq API credentials."
+                        )
 
-                        raise
+                    # =================================
+                    # OTHER API ERRORS
+                    # =================================
 
-                    await asyncio.sleep(
-                        2 ** (attempt + 1)
+                    last_error = (
+                        f"{model}: "
+                        f"HTTP {response.status_code}"
                     )
 
-        raise RuntimeError(
-            "AI Tutor generation failed."
-        )
+                    logger.warning(
+                        "AI Tutor | %s",
+                        last_error
+                    )
 
+                    continue
+
+                except (
+                    asyncio.TimeoutError,
+                    httpx.TimeoutException
+                ):
+
+                    last_error = (
+                        f"{model} timed out"
+                    )
+
+                    logger.warning(
+                        "AI Tutor | Model %s timed out. "
+                        "Switching.",
+                        model
+                    )
+
+                    continue
+
+                except httpx.RequestError as error:
+
+                    last_error = str(error)
+
+                    logger.warning(
+                        "AI Tutor | Network error "
+                        "for model %s",
+                        model
+                    )
+
+                    continue
+
+        # =============================================
+        # GRACEFUL FAILURE
+        # =============================================
+
+        if rate_limited:
+
+            raise GroqRateLimitError(
+                "AI Tutor capacity is temporarily "
+                "unavailable."
+            )
+
+        raise RuntimeError(
+            "AI Tutor could not generate an answer: "
+            + str(last_error or "Response deadline reached")
+        )
     # =====================================================
     # RAG AI TUTOR
     # =====================================================
@@ -2060,6 +2240,7 @@ def router(auth, db, root):
         video = get(id, a)
 
         require_ready(video)
+        retrieval_started = time.monotonic()
 
         chunks, diagnostics = hybrid(
             id,
@@ -2076,19 +2257,69 @@ def router(auth, db, root):
             )
             else None
         )
+        logger.info(
+            "AI Tutor | Retrieval completed in %.2fs | "
+            "Chunks: %s",
+            time.monotonic() - retrieval_started,
+            len(chunks)
+        )
 
         if not chunks:
 
-            return {
-                "answer": (
-                    "No sufficient evidence was found "
-                    "in this video. Try asking a question "
-                    "related to the lecture."
-                ),
-                "sources": [],
-                "mode": "extractive",
-                "retrieval": diagnostics
-            }
+            try:
+
+                answer = asyncio.run(
+                    generate_tutor_answer(
+                        q.question,
+                        (
+                            "No relevant lecture evidence was retrieved. "
+                            "Answer the question using general educational "
+                            "knowledge. Clearly explain that the answer "
+                            "is supplementary knowledge and is not "
+                            "verified against the current lecture. "
+                            "Do not invent lecture citations or timestamps."
+                        ),
+                        q.mode
+                    )
+                )
+
+                return {
+                    "answer": (
+                        "**Supplementary knowledge**\n\n"
+                        + answer
+                    ),
+                    "sources": [],
+                    "mode": "generated",
+                    "retrieval": diagnostics
+                }
+
+            except GroqRateLimitError:
+
+                return {
+                    "answer": (
+                        "The AI Tutor is temporarily rate-limited. "
+                        "Please try again after API capacity recovers."
+                    ),
+                    "sources": [],
+                    "mode": "extractive",
+                    "retrieval": diagnostics
+                }
+
+            except Exception:
+
+                logger.exception(
+                    "General AI Tutor generation failed."
+                )
+
+                return {
+                    "answer": (
+                        "The AI Tutor is temporarily unavailable. "
+                        "Please try again shortly."
+                    ),
+                    "sources": [],
+                    "mode": "extractive",
+                    "retrieval": diagnostics
+                }
 
         # =============================================
         # CONTROL TUTOR TOKEN CONSUMPTION
@@ -2096,9 +2327,9 @@ def router(auth, db, root):
 
         evidence_parts = []
 
-        remaining = 6000
+        remaining = 4000
 
-        for i, chunk in enumerate(chunks):
+        for i, chunk in enumerate(chunks[:4]):
 
             if remaining <= 0:
 
@@ -2106,7 +2337,7 @@ def router(auth, db, root):
 
             text = str(
                 chunk.get("text", "")
-            )[:min(1500, remaining)]
+            )[:min(1000, remaining)]
 
             source = (
                 f"[{i + 1}] "

@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 import json
 import os
 import logging
@@ -35,6 +35,33 @@ GROQ_ENDPOINT = (
 )
 
 DEFAULT_MODEL = "openai/gpt-oss-20b"
+
+DEFAULT_FALLBACK_MODELS = (
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b"
+)
+
+MAX_BATCH_SIZE = 12000
+
+MAX_CONCURRENT_REQUESTS = 1
+
+MAX_RETRIES = 3
+
+REQUEST_TIMEOUT = 60
+
+MAX_COMPLETION_TOKENS = 1800
+
+MAX_RETRY_WAIT = 65
+
+MAX_SPLIT_DEPTH = 3
+
+MIN_REQUEST_INTERVAL = 2.0
+
+MAX_MODEL_WAIT = 180
+
+CACHE_VERSION = "synapse-v5-rate-safe"
+
+CACHE_DIR = BASE_DIR / ".synapse_cache" / "groq"
 
 MAX_BATCH_SIZE = 12000
 
@@ -80,17 +107,59 @@ ESSENTIAL_KEYS = (
 
 
 # =========================================================
-# SHARED RATE LIMIT STATE
+# INDEPENDENT MODEL RATE LIMIT STATE
 # =========================================================
 
 RATE_LOCK = threading.Lock()
 
-NEXT_REQUEST_TIME = 0.0
+MODEL_NEXT_REQUEST = {}
 
 
-async def wait_for_request_slot():
+def resolve_model(model=None):
 
-    global NEXT_REQUEST_TIME
+    return model or (
+        os.getenv("GROQ_MODEL", DEFAULT_MODEL).strip()
+        or DEFAULT_MODEL
+    )
+
+
+def get_available_models(primary=None):
+
+    primary = resolve_model(primary)
+
+    configured = os.getenv(
+        "GROQ_FALLBACK_MODELS",
+        ",".join(DEFAULT_FALLBACK_MODELS)
+    )
+
+    models = [primary]
+
+    for model in configured.split(","):
+
+        model = model.strip()
+
+        if model and model not in models:
+            models.append(model)
+
+    return models
+
+
+def get_model_wait(model):
+
+    model = resolve_model(model)
+
+    with RATE_LOCK:
+
+        return max(
+            0.0,
+            MODEL_NEXT_REQUEST.get(model, 0.0)
+            - time.monotonic()
+        )
+
+
+async def wait_for_request_slot(model=None):
+
+    model = resolve_model(model)
 
     while True:
 
@@ -98,33 +167,40 @@ async def wait_for_request_slot():
 
             now = time.monotonic()
 
-            delay = NEXT_REQUEST_TIME - now
+            delay = (
+                MODEL_NEXT_REQUEST.get(model, 0.0)
+                - now
+            )
 
             if delay <= 0:
 
-                NEXT_REQUEST_TIME = (
+                MODEL_NEXT_REQUEST[model] = (
                     now + MIN_REQUEST_INTERVAL
                 )
 
                 return
 
-        await asyncio.sleep(
-            min(delay, 5.0)
-        )
+        await asyncio.sleep(min(delay, 5.0))
 
 
-def apply_rate_limit(delay):
+def apply_rate_limit(delay, model=None):
 
-    global NEXT_REQUEST_TIME
+    model = resolve_model(model)
 
     delay = max(0.0, float(delay))
 
     with RATE_LOCK:
 
-        NEXT_REQUEST_TIME = max(
-            NEXT_REQUEST_TIME,
+        MODEL_NEXT_REQUEST[model] = max(
+            MODEL_NEXT_REQUEST.get(model, 0.0),
             time.monotonic() + delay
         )
+
+    logger.warning(
+        "Model cooldown | %s | %.2f seconds",
+        model,
+        delay
+    )
 
 
 # =========================================================
@@ -898,22 +974,19 @@ def parse_json_response(content):
 # RATE-LIMIT RESPONSE HEADERS
 # =========================================================
 
-def update_rate_limit_state(response):
+def update_rate_limit_state(response, model=None):
 
     remaining = response.headers.get(
         "x-ratelimit-remaining-tokens"
     )
 
     if remaining is None:
-
         return
 
     try:
-
         remaining = float(remaining)
 
     except (TypeError, ValueError):
-
         return
 
     if remaining <= 500:
@@ -927,15 +1000,15 @@ def update_rate_limit_state(response):
         if reset is not None:
 
             apply_rate_limit(
-                min(reset + 1, MAX_RETRY_WAIT)
+                reset + 1,
+                model
             )
-
 
 # =========================================================
 # GROQ API REQUEST
 # =========================================================
 
-async def request_groq(
+async def request_single_model(
     client,
     batch,
     model
@@ -979,7 +1052,7 @@ async def request_groq(
 
     for attempt in range(MAX_RETRIES):
 
-        await wait_for_request_slot()
+        await wait_for_request_slot(model)
 
         try:
 
@@ -1004,7 +1077,8 @@ async def request_groq(
             if status == 200:
 
                 update_rate_limit_state(
-                    response
+                    response,
+                    model
                 )
 
                 result = response.json()
@@ -1074,7 +1148,6 @@ async def request_groq(
                 if is_oversized_request(
                     error_message
                 ):
-
                     raise GroqBatchTooLarge(
                         error_message
                     )
@@ -1085,30 +1158,23 @@ async def request_groq(
                     attempt
                 )
 
-                last_error = GroqRateLimitError(
-                    "Groq rate limit exceeded: "
-                    + error_message
+                apply_rate_limit(
+                    delay,
+                    model
                 )
 
-                if attempt == MAX_RETRIES - 1:
-
-                    raise last_error
-
-                if delay > MAX_RETRY_WAIT:
-
-                    raise GroqRateLimitError(
-                        "Groq quota requires a longer wait. "
-                        + error_message
-                    )
-
-                apply_rate_limit(delay)
-
                 logger.warning(
-                    "Waiting %.2f seconds for Groq capacity.",
+                    "Model %s rate limited. "
+                    "Cooldown: %.2f seconds.",
+                    model,
                     delay
                 )
 
-                continue
+                raise GroqRateLimitError(
+                    f"Model {model} rate limited. "
+                    f"Retry in {delay:.2f}s. "
+                    + error_message
+                )
 
             # =============================================
             # OVERSIZED PAYLOAD
@@ -1263,7 +1329,145 @@ async def request_groq(
         "Groq generation failed."
     )
 
+# =========================================================
+# MULTI-MODEL GROQ REQUEST ROUTER
+# =========================================================
 
+async def request_groq(client, batch, model):
+
+    models = get_available_models(model)
+
+    started = time.monotonic()
+
+    last_error = None
+
+    unavailable_models = set()
+
+    while True:
+
+        candidates = [
+            candidate
+            for candidate in models
+            if candidate not in unavailable_models
+        ]
+
+        if not candidates:
+
+            raise last_error or GroqError(
+                "No compatible Groq models available."
+            )
+
+        ready_models = [
+            candidate
+            for candidate in candidates
+            if get_model_wait(candidate) <= 0
+        ]
+
+        if not ready_models:
+
+            delay = min(
+                get_model_wait(candidate)
+                for candidate in candidates
+            )
+
+            elapsed = time.monotonic() - started
+
+            remaining_wait = MAX_MODEL_WAIT - elapsed
+
+            if (
+                remaining_wait <= 0
+                or delay > remaining_wait
+            ):
+
+                raise GroqRateLimitError(
+                    "All available Groq models "
+                    "are currently rate limited. "
+                    f"Next capacity in approximately "
+                    f"{math.ceil(delay)} seconds."
+                )
+
+            logger.info(
+                "All models cooling down. "
+                "Waiting %.2f seconds.",
+                delay
+            )
+
+            await asyncio.sleep(
+                max(0.1, min(delay, 5.0))
+            )
+
+            continue
+
+        for candidate in ready_models:
+
+            logger.info(
+                "Trying generation model: %s",
+                candidate
+            )
+
+            try:
+
+                result = await request_single_model(
+                    client,
+                    batch,
+                    candidate
+                )
+
+                logger.info(
+                    "Generation successful using %s",
+                    candidate
+                )
+
+                return result
+
+            except GroqRateLimitError as error:
+
+                last_error = error
+
+                logger.warning(
+                    "Switching from rate-limited "
+                    "model %s.",
+                    candidate
+                )
+
+                continue
+
+            except (
+                GroqBatchTooLarge,
+                GroqInvalidOutput
+            ) as error:
+
+                last_error = error
+
+                unavailable_models.add(candidate)
+
+                logger.warning(
+                    "Model %s could not process "
+                    "this section: %s",
+                    candidate,
+                    str(error)[:250]
+                )
+
+                continue
+
+            except GroqError as error:
+
+                last_error = error
+
+                message = str(error).lower()
+
+                if "authentication failed" in message:
+                    raise
+
+                unavailable_models.add(candidate)
+
+                logger.warning(
+                    "Model %s unavailable: %s",
+                    candidate,
+                    str(error)[:250]
+                )
+
+                continue
 # =========================================================
 # TIMESTAMP VALIDATION
 # =========================================================

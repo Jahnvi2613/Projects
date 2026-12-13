@@ -192,6 +192,134 @@ function Progress({ value }: { value: number }) {
     );
 }
 
+function TranscriptInput({
+    value,
+    onChange,
+    disabled = false
+}: {
+    value: string;
+    onChange: (value: string) => void;
+    disabled?: boolean;
+}) {
+    const [fileError, setFileError] = useState("");
+
+    const readCaptionFile = async (
+        event: React.ChangeEvent<HTMLInputElement>
+    ) => {
+        const file = event.target.files?.[0];
+
+        if (!file) return;
+
+        setFileError("");
+
+        try {
+            if (!/\.(srt|vtt|json|txt)$/i.test(file.name)) {
+                throw new Error(
+                    "Select an SRT, VTT, JSON or TXT file."
+                );
+            }
+
+            if (file.size > 2000000) {
+                throw new Error(
+                    "Caption file must be smaller than 2 MB."
+                );
+            }
+
+            const content = await file.text();
+
+            if (!content.trim()) {
+                throw new Error("The caption file is empty.");
+            }
+
+            if (content.length > 2000000) {
+                throw new Error("Transcript is too long.");
+            }
+
+            onChange(content);
+
+        } catch (err) {
+            setFileError(errorText(err));
+        } finally {
+            event.target.value = "";
+        }
+    };
+
+    return (
+        <div className="transcript-input-panel">
+
+            <div className="transcript-heading">
+                <Icon name="Notes" size={22}/>
+
+                <div>
+                    <strong>Video Transcript</strong>
+                    <p>
+                        Paste timestamped captions or upload
+                        a caption file.
+                    </p>
+                </div>
+            </div>
+
+            <textarea
+                className="transcript-textarea"
+                value={value}
+                disabled={disabled}
+                maxLength={2000000}
+                aria-label="Video transcript"
+                placeholder={
+                    "Paste your timestamped transcript here..."
+                }
+                onChange={event =>
+                    onChange(event.target.value)
+                }
+            />
+
+            <div className="transcript-toolbar">
+
+                <label className="transcript-upload">
+                    <Icon name="Plus" size={17}/>
+
+                    Upload Captions
+
+                    <input
+                        type="file"
+                        accept=".srt,.vtt,.json,.txt"
+                        disabled={disabled}
+                        onChange={event =>
+                            void readCaptionFile(event)
+                        }
+                    />
+                </label>
+
+                <button
+                    type="button"
+                    className="secondary-button"
+                    disabled={disabled || !value}
+                    onClick={() => onChange("")}>
+                    Clear
+                </button>
+
+                <small>
+                    {value.length.toLocaleString()} characters
+                </small>
+
+            </div>
+
+            {fileError && (
+                <p className="transcript-error" role="alert">
+                    {fileError}
+                </p>
+            )}
+
+            <small className="transcript-hint">
+                Use captions from the same video.
+                Timestamped captions provide more accurate
+                lecture references.
+            </small>
+
+        </div>
+    );
+}
+
 function StatCard({
     label, value, icon, color = "cyan"
 }: {
@@ -398,6 +526,9 @@ export default function Workspace({
     const retryLocks = useRef(new Set<string>());
 
     const [videoLink, setVideoLink] = useState("");
+    const [importCaptions, setImportCaptions] = useState("");
+    const [retryCaptions, setRetryCaptions] = useState("");
+    const [showImportCaptions, setShowImportCaptions] = useState(false);
     const [seekSeconds, setSeekSeconds] = useState(0);
     const [playerVersion, setPlayerVersion] = useState(0);
     const [url, U] = useState("");
@@ -605,6 +736,7 @@ export default function Workspace({
         setSelectedConcept(null);
         setNoteSearch("");
         setGraphSearch("");
+        setRetryCaptions("");
 
         if (id) {
             void loadVideo(id);
@@ -777,7 +909,7 @@ export default function Workspace({
     // IMPORT VIDEO
     // ==============================================
 
-    const importVideo = async () => {
+        const importVideo = async () => {
         const link = videoLink.trim();
 
         if (!link || busy) return;
@@ -794,11 +926,17 @@ export default function Workspace({
             const data = await request(
                 "/videos/url",
                 "POST",
-                { url: link }
+                {
+                    url: link,
+                    captions: importCaptions.trim()
+                }
             );
 
             openLesson(data.id);
+
             setVideoLink("");
+            setImportCaptions("");
+            setShowImportCaptions(false);
 
             await loadVideos();
 
@@ -813,7 +951,10 @@ export default function Workspace({
     // RETRY FAILED ANALYSIS
     // ==============================================
 
-    const retryLesson = async (videoId: string) => {
+        const retryLesson = async (
+        videoId: string,
+        captions = ""
+    ) => {
         if (retryLocks.current.has(videoId)) return;
 
         retryLocks.current.add(videoId);
@@ -823,15 +964,19 @@ export default function Workspace({
         E("");
 
         try {
-            await request(
+            const response = await request(
                 "/videos/" + videoId + "/retry",
-                "POST"
+                "POST",
+                {
+                    captions: captions.trim()
+                }
             );
 
             const queued = {
                 status: "QUEUED",
                 progress: 0,
-                message: "Resuming video analysis..."
+                message: response.message ||
+                    "Resuming video analysis..."
             };
 
             L(old => old.map(item =>
@@ -844,6 +989,8 @@ export default function Workspace({
                 V((old: any) =>
                     old ? { ...old, ...queued } : old
                 );
+
+                setRetryCaptions("");
             }
 
             openLesson(videoId);
@@ -1090,16 +1237,22 @@ export default function Workspace({
     // IMPORT COMPONENT
     // ==============================================
 
+    
     const renderImport = () => (
         <div className="automatic-import">
+
             <div className="url-import-row">
+
                 <div className="url-input-wrap">
+
                     <Icon name="Link" size={20}/>
 
                     <input
                         ref={importRef}
                         value={videoLink}
-                        onChange={e => setVideoLink(e.target.value)}
+                        onChange={e =>
+                            setVideoLink(e.target.value)
+                        }
                         placeholder="Paste a YouTube video URL..."
                         onKeyDown={e => {
                             if (e.key === "Enter") {
@@ -1107,23 +1260,71 @@ export default function Workspace({
                             }
                         }}
                     />
+
                 </div>
 
                 <button
                     className="generate-button"
                     disabled={busy || !videoLink.trim()}
                     onClick={() => void importVideo()}>
+
                     <Icon name="Spark" size={20}/>
-                    {busy ? "Importing..." : "Generate Learning"}
+
+                    {busy
+                        ? "Importing..."
+                        : "Generate Learning"}
+
                     <Icon name="Arrow" size={18}/>
+
                 </button>
+
             </div>
 
             <small>
-                Automatic transcript retrieval and AI-powered analysis.
+                Automatic transcript retrieval and
+                AI-powered analysis.
             </small>
+
+            <button
+                type="button"
+                className="transcript-toggle"
+                disabled={busy}
+                aria-expanded={showImportCaptions}
+                onClick={() =>
+                    setShowImportCaptions(old => !old)
+                }>
+
+                <Icon
+                    name={showImportCaptions ? "Close" : "Notes"}
+                    size={17}
+                />
+
+                {showImportCaptions
+                    ? "Hide manual transcript"
+                    : "Add transcript manually (optional)"}
+
+            </button>
+
+            <AnimatePresence>
+                {showImportCaptions && (
+                    <motion.div
+                        initial={{ opacity: 0, y: -8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -8 }}>
+
+                        <TranscriptInput
+                            value={importCaptions}
+                            onChange={setImportCaptions}
+                            disabled={busy}
+                        />
+
+                    </motion.div>
+                )}
+            </AnimatePresence>
+
         </div>
     );
+
 
     // ==============================================
     // COURSE CARD
@@ -1651,8 +1852,20 @@ export default function Workspace({
     // FAILED ANALYSIS PAGE
     // ==============================================
 
+    
     const renderFailed = () => {
         const retrying = retryingIds.includes(id);
+
+        const message = String(
+            v?.message ||
+            "An unexpected error interrupted video analysis."
+        );
+
+        const transcriptFailure =
+            /transcript|caption|subtitle|ip.block|blocking/i
+                .test(message);
+
+        const demo = String(id).startsWith("demo");
 
         return (
             <motion.section
@@ -1660,37 +1873,136 @@ export default function Workspace({
                 initial={{ opacity: 0, scale: 0.98 }}
                 animate={{ opacity: 1, scale: 1 }}>
 
-                <div className="processing-orb"
+                <div
+                    className="processing-orb"
                     style={{ color: "#fb7185" }}>
 
                     <motion.div
-                        animate={{ rotate: retrying ? 360 : 0 }}
+                        animate={{
+                            rotate: retrying ? 360 : 0
+                        }}
                         transition={{
                             duration: 1.5,
                             repeat: retrying ? Infinity : 0,
                             ease: "linear"
                         }}>
+
                         <Icon name="Refresh" size={48}/>
+
                     </motion.div>
+
                 </div>
 
-                <div className="eyebrow"
+                <div
+                    className="eyebrow"
                     style={{ color: "#fb7185" }}>
+
                     ANALYSIS INTERRUPTED
+
                 </div>
 
-                <h1>Video analysis could not finish</h1>
+                <h1>
+                    {transcriptFailure
+                        ? "Transcript retrieval unavailable"
+                        : "Video analysis could not finish"}
+                </h1>
 
-                <p>
-                    {v?.message ||
-                        "An unexpected error interrupted video analysis."}
-                </p>
+                <p>{message}</p>
 
                 <div className="processing-percent">
                     {Math.round(progressValue(v?.progress))}%
                 </div>
 
                 <Progress value={progressValue(v?.progress)}/>
+
+                {transcriptFailure && !demo && (
+
+                    <div className="transcript-recovery">
+
+                        <div className="transcript-notice">
+
+                            <Icon name="Notes" size={24}/>
+
+                            <div>
+                                <h3>Continue with a transcript</h3>
+
+                                <p>
+                                    Automatic captions could not be
+                                    retrieved. You can still generate
+                                    learning materials by supplying
+                                    the video's transcript.
+                                </p>
+                            </div>
+
+                        </div>
+
+                        <div className="transcript-instructions">
+
+                            <strong>How to get the transcript</strong>
+
+                            <ol>
+                                <li>
+                                    Open the original YouTube video.
+                                </li>
+
+                                <li>
+                                    Expand the video description and
+                                    select Show transcript, if available.
+                                </li>
+
+                                <li>
+                                    Copy the transcript with timestamps.
+                                </li>
+
+                                <li>
+                                    Paste it below or upload a caption file.
+                                </li>
+                            </ol>
+
+                            {v?.video_id && (
+                                <a
+                                    className="secondary-button"
+                                    href={
+                                        "https://www.youtube.com/watch?v=" +
+                                        encodeURIComponent(v.video_id)
+                                    }
+                                    target="_blank"
+                                    rel="noopener noreferrer">
+
+                                    <Icon name="Play" size={17}/>
+                                    Open YouTube Video
+
+                                </a>
+                            )}
+
+                        </div>
+
+                        <TranscriptInput
+                            key={id}
+                            value={retryCaptions}
+                            onChange={setRetryCaptions}
+                            disabled={retrying}
+                        />
+
+                        <button
+                            className="generate-button"
+                            disabled={
+                                retrying || !retryCaptions.trim()
+                            }
+                            onClick={() =>
+                                void retryLesson(id, retryCaptions)
+                            }>
+
+                            <Icon name="Spark" size={20}/>
+
+                            {retrying
+                                ? "Restarting Analysis..."
+                                : "Generate from Transcript"}
+
+                        </button>
+
+                    </div>
+                )}
 
                 <div style={{
                     display: "flex",
@@ -1699,34 +2011,48 @@ export default function Workspace({
                     gap: 12,
                     marginTop: 24
                 }}>
-                    {!String(id).startsWith("demo") && (
+
+                    {!demo && (
                         <button
-                            className="primary-button"
+                            className={
+                                transcriptFailure
+                                    ? "secondary-button"
+                                    : "primary-button"
+                            }
                             disabled={retrying}
                             onClick={() => void retryLesson(id)}>
+
                             <Icon name="Refresh" size={19}/>
 
                             {retrying
                                 ? "Restarting Analysis..."
-                                : "Retry Analysis"}
+                                : "Retry Automatic Analysis"}
+
                         </button>
                     )}
 
                     <button
                         className="secondary-button"
                         onClick={() => navigate("Library")}>
+
                         <Icon name="Library" size={19}/>
+
                         Back to Library
+
                     </button>
+
                 </div>
 
                 <small>
-                    Retrying can reuse previously retrieved transcripts
-                    and cached AI-generated sections when available.
+                    Retrying can reuse previously retrieved
+                    transcripts and cached AI-generated sections
+                    when available.
                 </small>
+
             </motion.section>
         );
     };
+
 
     // ==============================================
     // VIDEO PLAYER

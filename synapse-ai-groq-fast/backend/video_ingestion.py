@@ -1,13 +1,38 @@
 
+import os
 import re
 import json
 import httpx
 import logging
 
 from urllib.parse import urlparse, parse_qs
+
 from youtube_transcript_api import YouTubeTranscriptApi
+
+from youtube_transcript_api._errors import (
+    IpBlocked,
+    RequestBlocked,
+    TranscriptsDisabled,
+    NoTranscriptFound
+)
+
 from transcript_engine import parse_captions
 
+
+logger = logging.getLogger(__name__)
+
+
+# ==========================================
+# CUSTOM EXCEPTIONS
+# ==========================================
+
+class TranscriptUnavailableError(RuntimeError):
+    pass
+
+
+# ==========================================
+# YOUTUBE URL VALIDATION
+# ==========================================
 
 def extract_video_id(url):
 
@@ -19,10 +44,11 @@ def extract_video_id(url):
         or p.password
         or p.port not in (None, 443)
     ):
-        raise ValueError("Use a valid HTTPS YouTube URL")
+        raise ValueError(
+            "Use a valid HTTPS YouTube URL"
+        )
 
     host = p.hostname
-
     video_id = None
 
     if host == "youtu.be":
@@ -52,7 +78,9 @@ def extract_video_id(url):
         video_id
     ):
 
-        raise ValueError("Invalid YouTube video URL")
+        raise ValueError(
+            "Invalid YouTube video URL"
+        )
 
     return video_id
 
@@ -65,10 +93,13 @@ def validate_video_url(url):
     )
 
 
+# ==========================================
+# VIDEO METADATA
+# ==========================================
+
 def get_video_metadata(url):
 
     video_id = extract_video_id(url)
-
     url = validate_video_url(url)
 
     metadata = {
@@ -78,7 +109,8 @@ def get_video_metadata(url):
         "thumbnail": (
             f"https://i.ytimg.com/vi/"
             f"{video_id}/hqdefault.jpg"
-        )
+        ),
+        "author": ""
     }
 
     try:
@@ -108,16 +140,82 @@ def get_video_metadata(url):
 
     except Exception:
 
-        logging.exception(
-            "Could not retrieve video metadata"
+        logger.warning(
+            "Could not retrieve video metadata for %s",
+            video_id
         )
 
     return metadata
 
 
-def fetch_transcript(url):
+# ==========================================
+# TRANSCRIPT NORMALIZATION
+# ==========================================
 
-    video_id = extract_video_id(url)
+def normalize_transcript(rows):
+
+    normalized = []
+
+    for item in rows:
+
+        try:
+
+            text = str(
+                item.get("text", "")
+            ).strip()
+
+            start = float(
+                item.get("start", 0)
+            )
+
+            if "end" in item:
+
+                end = float(item["end"])
+
+            else:
+
+                end = start + float(
+                    item.get("duration", 0)
+                )
+
+            if not text or start < 0 or end <= start:
+                continue
+
+            normalized.append({
+                "text": text,
+                "start": start,
+                "end": end
+            })
+
+        except (ValueError, TypeError, AttributeError):
+
+            continue
+
+    if not normalized:
+
+        raise TranscriptUnavailableError(
+            "No valid transcript segments were found."
+        )
+
+    normalized.sort(
+        key=lambda item: item["start"]
+    )
+
+    return parse_captions(
+        json.dumps(normalized)
+    )
+
+
+# ==========================================
+# PRIMARY TRANSCRIPT PROVIDER
+# ==========================================
+
+def fetch_youtube_transcript(video_id):
+
+    logger.info(
+        "Attempting YouTube transcript for %s",
+        video_id
+    )
 
     api = YouTubeTranscriptApi()
 
@@ -129,7 +227,7 @@ def fetch_transcript(url):
             ["en", "en-US", "en-GB", "hi"]
         )
 
-    except Exception:
+    except NoTranscriptFound:
 
         transcript = next(
             iter(transcripts),
@@ -138,7 +236,7 @@ def fetch_transcript(url):
 
         if transcript is None:
 
-            raise RuntimeError(
+            raise TranscriptUnavailableError(
                 "No captions available for this video."
             )
 
@@ -154,22 +252,217 @@ def fetch_transcript(url):
             "end": item.start + item.duration
         })
 
-    if not rows:
+    chunks = normalize_transcript(rows)
 
-        raise RuntimeError(
-            "The video transcript is empty."
-        )
-
-    return parse_captions(
-        json.dumps(rows)
+    logger.info(
+        "YouTube transcript retrieved successfully"
     )
 
+    return chunks
 
-def ingest_video(url):
+
+# ==========================================
+# OPTIONAL EXTERNAL TRANSCRIPT PROVIDER
+# ==========================================
+
+def fetch_external_transcript(video_id):
+
+    endpoint = os.getenv(
+        "TRANSCRIPT_API_URL", ""
+    ).strip()
+
+    api_key = os.getenv(
+        "TRANSCRIPT_API_KEY", ""
+    ).strip()
+
+    if not endpoint:
+
+        raise TranscriptUnavailableError(
+            "External transcript provider is not configured."
+        )
+
+    if urlparse(endpoint).scheme != "https":
+
+        raise TranscriptUnavailableError(
+            "Transcript provider must use HTTPS."
+        )
+
+    headers = {
+        "Accept": "application/json"
+    }
+
+    if api_key:
+
+        headers["Authorization"] = (
+            f"Bearer {api_key}"
+        )
+
+    logger.info(
+        "Attempting external transcript provider"
+    )
+
+    with httpx.Client(timeout=30) as client:
+
+        response = client.get(
+            endpoint,
+            params={
+                "video_id": video_id
+            },
+            headers=headers
+        )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+    if isinstance(data, list):
+
+        rows = data
+
+    elif isinstance(data, dict):
+
+        rows = (
+            data.get("transcript")
+            or data.get("segments")
+            or data.get("captions")
+            or []
+        )
+
+    else:
+
+        rows = []
+
+    if not isinstance(rows, list):
+
+        raise TranscriptUnavailableError(
+            "Unsupported transcript provider response."
+        )
+
+    return normalize_transcript(rows)
+
+
+# ==========================================
+# HYBRID TRANSCRIPT RETRIEVAL
+# ==========================================
+
+def fetch_transcript(url):
+
+    video_id = extract_video_id(url)
+
+    primary_error = None
+
+    # Method 1: Direct YouTube captions
+
+    try:
+
+        return fetch_youtube_transcript(video_id)
+
+    except (IpBlocked, RequestBlocked) as exc:
+
+        primary_error = exc
+
+        logger.warning(
+            "YouTube blocked transcript requests "
+            "from the server IP."
+        )
+
+    except TranscriptsDisabled as exc:
+
+        primary_error = exc
+
+        logger.warning(
+            "Captions are disabled for this video."
+        )
+
+    except Exception as exc:
+
+        primary_error = exc
+
+        logger.warning(
+            "Primary transcript retrieval failed: %s",
+            type(exc).__name__
+        )
+
+    # Method 2: Configured external provider
+
+    if os.getenv("TRANSCRIPT_API_URL", "").strip():
+
+        try:
+
+            return fetch_external_transcript(
+                video_id
+            )
+
+        except Exception as exc:
+
+            logger.warning(
+                "External transcript retrieval failed: %s",
+                type(exc).__name__
+            )
+
+    # Method 3: Return an actionable error
+
+    if isinstance(
+        primary_error,
+        (IpBlocked, RequestBlocked)
+    ):
+
+        raise TranscriptUnavailableError(
+            "YouTube is blocking requests from the "
+            "hosting server. Please provide a transcript "
+            "or upload a caption file."
+        ) from primary_error
+
+    raise TranscriptUnavailableError(
+        "Automatic transcript retrieval failed. "
+        "Please provide accessible captions."
+    ) from primary_error
+
+
+# ==========================================
+# MANUAL CAPTION PROCESSING
+# ==========================================
+
+def process_manual_transcript(caption_text):
+
+    if not caption_text or not caption_text.strip():
+
+        raise ValueError(
+            "Transcript cannot be empty."
+        )
+
+    chunks = parse_captions(caption_text)
+
+    if not chunks:
+
+        raise TranscriptUnavailableError(
+            "Could not process the supplied captions."
+        )
+
+    return chunks
+
+
+# ==========================================
+# COMPLETE VIDEO INGESTION
+# ==========================================
+
+def ingest_video(url, caption_text=None):
 
     metadata = get_video_metadata(url)
 
-    chunks = fetch_transcript(url)
+    if caption_text:
+
+        chunks = process_manual_transcript(
+            caption_text
+        )
+
+        source = "manual_captions"
+
+    else:
+
+        chunks = fetch_transcript(url)
+
+        source = "automatic_captions"
 
     return {
         **metadata,
@@ -178,5 +471,5 @@ def ingest_video(url):
             chunk["end"]
             for chunk in chunks
         ),
-        "transcript_source": "youtube_captions"
+        "transcript_source": source
     }
