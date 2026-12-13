@@ -267,78 +267,138 @@ def fetch_youtube_transcript(video_id):
 
 def fetch_external_transcript(video_id):
 
-    endpoint = os.getenv(
-        "TRANSCRIPT_API_URL", ""
-    ).strip()
-
     api_key = os.getenv(
-        "TRANSCRIPT_API_KEY", ""
+        "SUPADATA_API_KEY", ""
     ).strip()
 
-    if not endpoint:
-
+    if not api_key:
         raise TranscriptUnavailableError(
-            "External transcript provider is not configured."
+            "Supadata API key is not configured."
         )
 
-    if urlparse(endpoint).scheme != "https":
+    endpoint = "https://api.supadata.ai/v1/transcript"
 
-        raise TranscriptUnavailableError(
-            "Transcript provider must use HTTPS."
-        )
+    video_url = (
+        "https://www.youtube.com/watch?v="
+        + video_id
+    )
 
     headers = {
+        "x-api-key": api_key,
         "Accept": "application/json"
     }
 
-    if api_key:
+    params = {
+        "url": video_url,
+        "text": "false",
+        "mode": "native"
+    }
 
-        headers["Authorization"] = (
-            f"Bearer {api_key}"
+    logger.info(
+        "Attempting Supadata transcript for %s",
+        video_id
+    )
+
+    try:
+        response = httpx.get(
+            endpoint,
+            params=params,
+            headers=headers,
+            timeout=httpx.Timeout(
+                25.0,
+                connect=5.0
+            )
+        )
+
+    except httpx.RequestError as exc:
+        raise TranscriptUnavailableError(
+            "Supadata connection failed."
+        ) from exc
+
+    if response.status_code in (402, 429):
+        raise TranscriptUnavailableError(
+            "Supadata quota or rate limit reached."
+        )
+
+    if response.status_code in (401, 403):
+        raise TranscriptUnavailableError(
+            "Supadata authentication failed."
+        )
+
+    if response.status_code == 202:
+        raise TranscriptUnavailableError(
+            "Supadata returned an asynchronous job."
+        )
+
+    if response.status_code != 200:
+        raise TranscriptUnavailableError(
+            f"Supadata returned HTTP "
+            f"{response.status_code}."
+        )
+
+    data = response.json()
+
+    if not isinstance(data, dict):
+        raise TranscriptUnavailableError(
+            "Invalid Supadata response."
+        )
+
+    content = data.get("content")
+
+    if not isinstance(content, list) or not content:
+        raise TranscriptUnavailableError(
+            "No timestamped captions returned."
+        )
+
+    rows = []
+
+    for item in content:
+
+        try:
+            text = str(
+                item.get("text", "")
+            ).strip()
+
+            start = float(
+                item["offset"]
+            ) / 1000.0
+
+            duration = float(
+                item["duration"]
+            ) / 1000.0
+
+            if not text or start < 0 or duration <= 0:
+                continue
+
+            rows.append({
+                "text": text,
+                "start": start,
+                "end": start + duration
+            })
+
+        except (
+            KeyError,
+            ValueError,
+            TypeError,
+            AttributeError
+        ):
+            continue
+
+    chunks = normalize_transcript(rows)
+
+    if not chunks:
+        raise TranscriptUnavailableError(
+            "Supadata returned no usable captions."
         )
 
     logger.info(
-        "Attempting external transcript provider"
+        "Supadata transcript retrieved successfully | "
+        "Video: %s | Chunks: %s",
+        video_id,
+        len(chunks)
     )
 
-    with httpx.Client(timeout=30) as client:
-
-        response = client.get(
-            endpoint,
-            params={
-                "video_id": video_id
-            },
-            headers=headers
-        )
-
-        response.raise_for_status()
-
-        data = response.json()
-
-    if isinstance(data, list):
-
-        rows = data
-
-    elif isinstance(data, dict):
-
-        rows = (
-            data.get("transcript")
-            or data.get("segments")
-            or data.get("captions")
-            or []
-        )
-
-    else:
-
-        rows = []
-
-    if not isinstance(rows, list):
-
-        raise TranscriptUnavailableError(
-            "Unsupported transcript provider response."
-        )
-
-    return normalize_transcript(rows)
+    return chunks
 
 
 # ==========================================
@@ -385,7 +445,7 @@ def fetch_transcript(url):
 
     # Method 2: Configured external provider
 
-    if os.getenv("TRANSCRIPT_API_URL", "").strip():
+    if os.getenv("SUPADATA_API_KEY", "").strip():
 
         try:
 
